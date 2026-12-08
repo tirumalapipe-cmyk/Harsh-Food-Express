@@ -1,4 +1,8 @@
 -- Harsh Food Express
--- This project uses Flask-SQLAlchemy to create/update its tables automatically.
--- Create a PostgreSQL database and use its connection string as DATABASE_URL.
--- No manual SQL is required for the initial setup.
+-- Updated application uses Flask-SQLAlchemy.
+-- New tables (sub_units, custom_items, custom_order_quantity,
+-- custom_quantity_addition) are created automatically by app.py.
+-- Existing PostgreSQL daily_order table receives the nullable sub_unit_id
+-- column automatically, and the old client/date uniqueness constraint is removed
+-- so each sub-unit can place its own order for the same date.
+-- No manual SQL is required. Back up the Supabase database before deployment.
