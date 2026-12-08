@@ -1,0 +1,4 @@
+-- Harsh Food Express
+-- This project uses Flask-SQLAlchemy to create/update its tables automatically.
+-- Create a PostgreSQL database and use its connection string as DATABASE_URL.
+-- No manual SQL is required for the initial setup.
