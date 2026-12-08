@@ -36,6 +36,7 @@ class User(db.Model):
     display_name = db.Column(db.String(120), nullable=False)
     role = db.Column(db.String(20), nullable=False, default="client")
     active = db.Column(db.Boolean, nullable=False, default=True)
+    non_veg_days = db.Column(db.String(100), nullable=False, default="")
 
 
 class SubUnit(db.Model):
@@ -65,6 +66,7 @@ class DailyOrder(db.Model):
     lunch_qty = db.Column(db.Integer, nullable=False, default=0)
     dinner_qty = db.Column(db.Integer, nullable=False, default=0)
     supper_qty = db.Column(db.Integer, nullable=False, default=0)
+    non_veg_qty = db.Column(db.Integer, nullable=False, default=0)
     remarks = db.Column(db.Text, nullable=True)
     created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
     client = db.relationship("User", backref="orders")
@@ -111,6 +113,11 @@ def migrate_existing_database():
     if db_url.startswith("postgresql"):
         inspector = inspect(db.engine)
         columns = {c["name"] for c in inspector.get_columns("daily_order")}
+        user_columns = {c["name"] for c in inspector.get_columns("user")}
+        if "non_veg_days" not in user_columns:
+            db.session.execute(text("ALTER TABLE \"user\" ADD COLUMN non_veg_days VARCHAR(100) NOT NULL DEFAULT \'\'"))
+        if "non_veg_qty" not in columns:
+            db.session.execute(text("ALTER TABLE daily_order ADD COLUMN non_veg_qty INTEGER NOT NULL DEFAULT 0"))
         if "sub_unit_id" not in columns:
             db.session.execute(text(
                 "ALTER TABLE daily_order ADD COLUMN sub_unit_id INTEGER NULL "
@@ -253,6 +260,7 @@ def home():
     {% if sub_units %}<label>Sub-unit</label><select name="sub_unit_id" required>
       {% for s in sub_units %}<option value="{{ s.id }}">{{ s.name }}</option>{% endfor %}</select>
     {% else %}<p class="muted">No sub-units have been assigned yet. Ask Admin to add your sub-units.</p>{% endif %}
+    {% if allowed_days %}<div id="nonVegBox" style="display:none"><h3>Non-Veg Quantity</h3><label>Non-Veg</label><input class="qty" type="number" min="0" max="1000000" name="non_veg_qty" value="0"></div>{% endif %}
     <h3>Meal quantities</h3><div class="grid">
     {% for meal,field in fields %}<div><label>{{ meal }} quantity</label><input class="qty" type="number" min="0" max="1000000" name="{{ field }}" value="0" required></div>{% endfor %}
     </div>
@@ -261,16 +269,25 @@ def home():
     </div>{% endif %}
     <label>Remarks</label><textarea name="remarks" rows="2"></textarea><br><br>
     {% if sub_units %}<button>Submit Order</button>{% endif %}</form></div>
-    <div class="card"><h2>Your Order History</h2><div class="table-wrap"><table>
-    <tr><th>Date</th><th>Sub-unit</th><th>Breakfast</th><th>Lunch</th><th>Dinner</th><th>Supper</th><th>Custom Items</th><th>Remarks</th><th>Action</th></tr>
+    <script>
+    const allowedNonVegDays={{ allowed_days|tojson }};
+    const dateInput=document.querySelector('input[name="order_date"]');
+    const nonVegBox=document.getElementById('nonVegBox');
+    function updateNonVeg(){if(nonVegBox && dateInput){const d=new Date(dateInput.value+'T12:00:00');nonVegBox.style.display=allowedNonVegDays.includes((d.getDay()+6)%7)?'block':'none';}}
+    if(dateInput){dateInput.addEventListener('change',updateNonVeg);updateNonVeg();}
+    </script>
+    <div class="card"><h2>Your Order History</h2><p><a class="btn secondary" href="{{ url_for('client_report') }}">Download / View Your Report</a></p><div class="table-wrap"><table>
+    <tr><th>Date</th><th>Sub-unit</th><th>Breakfast</th><th>Lunch</th><th>Dinner</th><th>Supper</th><th>Non-Veg</th><th>Custom Items</th><th>Remarks</th><th>Action</th></tr>
     {% for o in orders %}<tr><td>{{ o.order_date }}</td><td>{{ o.sub_unit.name if o.sub_unit else '-' }}</td>
     {% for q in totals[o.id] %}<td>{{ q }}</td>{% endfor %}
-    <td>{% for item_id,q in custom_totals[o.id].items() %}{{ item_names.get(item_id,'Item') }}: {{ q }}<br>{% endfor %}</td>
+    <td>{{ o.non_veg_qty }}</td><td>{% for item_id,q in custom_totals[o.id].items() %}{{ item_names.get(item_id,'Item') }}: {{ q }}<br>{% endfor %}</td>
     <td>{{ o.remarks or '-' }}</td><td><a class="btn" href="{{ url_for('add_quantity', order_id=o.id) }}">Add Qty</a></td></tr>
-    {% else %}<tr><td colspan="9">No orders yet.</td></tr>{% endfor %}</table></div></div>
+    {% else %}<tr><td colspan="10">No orders yet.</td></tr>{% endfor %}</table></div></div>
     """
     item_names = {i.id: i.name for i in items}
-    return page(body, today=date.today().isoformat(),
+    today = date.today()
+    allowed_days = [int(x) for x in (u.non_veg_days or "").split(",") if x.strip().isdigit()]
+    return page(body, today=today.isoformat(), non_veg_enabled=today.weekday() in allowed_days, allowed_days=allowed_days,
                 fields=list(zip(MEALS, MEAL_FIELDS)), sub_units=sub_units, items=items,
                 orders=orders, totals=totals, custom_totals=custom_totals, item_names=item_names)
 
@@ -284,9 +301,13 @@ def place_order():
     try:
         order_date = date.fromisoformat(request.form["order_date"])
         quantities = [safe_qty(x) for x in MEAL_FIELDS]
+        non_veg_qty = safe_qty("non_veg_qty")
         sub_id = int(request.form.get("sub_unit_id", "0"))
     except (ValueError, KeyError):
         flash("Please enter a valid date, sub-unit and quantities.", "error")
+        return redirect(url_for("home"))
+    if non_veg_qty and order_date.weekday() not in [int(x) for x in (u.non_veg_days or "").split(",") if x.strip().isdigit()]:
+        flash("Non-Veg ordering is not enabled for your company on this weekday.", "error")
         return redirect(url_for("home"))
     sub = SubUnit.query.filter_by(id=sub_id, client_id=u.id, active=True).first()
     if not sub:
@@ -304,13 +325,13 @@ def place_order():
         except ValueError as e:
             flash(str(e), "error")
             return redirect(url_for("home"))
-    if not any(quantities) and not any(custom_values.values()):
+    if not any(quantities) and not non_veg_qty and not any(custom_values.values()):
         flash("Enter at least one quantity before submitting.", "error")
         return redirect(url_for("home"))
     order = DailyOrder(
         client_id=u.id, order_date=order_date, sub_unit_id=sub.id,
         breakfast_qty=quantities[0], lunch_qty=quantities[1],
-        dinner_qty=quantities[2], supper_qty=quantities[3],
+        dinner_qty=quantities[2], supper_qty=quantities[3], non_veg_qty=non_veg_qty,
         remarks=request.form.get("remarks", "").strip()
     )
     db.session.add(order)
@@ -416,11 +437,13 @@ def dashboard():
         day = selected.isoformat()
     orders = DailyOrder.query.filter_by(order_date=selected).order_by(DailyOrder.client_id, DailyOrder.sub_unit_id).all()
     rows, totals = [], [0, 0, 0, 0]
+    non_veg_total = 0
     custom_totals = {}
     for order in orders:
         q = meal_totals(order)
         rows.append((order, q, order_custom_totals(order)))
         totals = [totals[i] + q[i] for i in range(4)]
+        non_veg_total += order.non_veg_qty
         for item_id, qty in order_custom_totals(order).items():
             custom_totals[item_id] = custom_totals.get(item_id, 0) + qty
     custom_names = {i.id: i.name for i in CustomItem.query.all()}
@@ -430,22 +453,22 @@ def dashboard():
     <div style="align-self:end"><button>View Summary</button></div>
     <div style="align-self:end"><a class="btn secondary" href="{{ url_for('export_excel', date=day) }}">Download Excel</a></div></form>
     <div class="grid" style="margin-top:18px">{% for name,val in summary %}<div class="card"><div class="muted">{{ name }}</div><div class="stat">{{ val }}</div></div>{% endfor %}</div>
-    <p><b>Grand Total (meal categories): {{ grand }}</b></p>
+    <p><b>Grand Total (meal categories): {{ grand }}</b> | <b>Non-Veg: {{ non_veg_total }}</b></p>
     {% if custom_totals %}<h3>Custom Item Totals</h3>{% for item_id,qty in custom_totals.items() %}<p>{{ custom_names.get(item_id,'Item') }}: <b>{{ qty }}</b></p>{% endfor %}{% endif %}</div>
     <div class="card"><div class="actions" style="justify-content:space-between"><h2>All Client Orders</h2>
     <a class="btn secondary" href="{{ url_for('clients') }}">Manage Clients</a></div>
-    <div class="table-wrap"><table><tr><th>Company</th><th>Sub-unit</th><th>Breakfast</th><th>Lunch</th><th>Dinner</th><th>Supper</th><th>Custom Items</th><th>Total</th><th>Remarks</th><th>Actions</th></tr>
+    <div class="table-wrap"><table><tr><th>Company</th><th>Sub-unit</th><th>Breakfast</th><th>Lunch</th><th>Dinner</th><th>Supper</th><th>Non-Veg</th><th>Custom Items</th><th>Total</th><th>Remarks</th><th>Actions</th></tr>
     {% for o,q,cq in rows %}<tr><td>{{ o.client.display_name }}</td><td>{{ o.sub_unit.name if o.sub_unit else '-' }}</td>
-    {% for v in q %}<td>{{ v }}</td>{% endfor %}<td>{% for item_id,v in cq.items() %}{{ custom_names.get(item_id,'Item') }}: {{ v }}<br>{% endfor %}</td>
-    <td><b>{{ q|sum + cq.values()|sum }}</b></td><td>{{ o.remarks or '-' }}</td><td class="actions">
+    {% for v in q %}<td>{{ v }}</td>{% endfor %}<td>{{ o.non_veg_qty }}</td><td>{% for item_id,v in cq.items() %}{{ custom_names.get(item_id,'Item') }}: {{ v }}<br>{% endfor %}</td>
+    <td><b>{{ q|sum + o.non_veg_qty + cq.values()|sum }}</b></td><td>{{ o.remarks or '-' }}</td><td class="actions">
     <a class="btn" href="{{ url_for('admin_edit', order_id=o.id) }}">Edit</a>
     <form method="post" action="{{ url_for('admin_delete', order_id=o.id) }}" onsubmit="return confirm('Delete this complete order and its additions?')"><button class="danger">Delete</button></form></td></tr>
-    {% else %}<tr><td colspan="10">No orders for this date.</td></tr>{% endfor %}</table></div></div>
-    <div class="card"><h2>Administration</h2><a class="btn" href="{{ url_for('clients') }}">Add / Manage Clients</a>
+    {% else %}<tr><td colspan="11">No orders for this date.</td></tr>{% endfor %}</table></div></div>
+    <div class="card"><h2>Administration</h2><a class="btn" href="{{ url_for('client_report') }}">Individual Client Reports</a> <a class="btn" href="{{ url_for('clients') }}">Add / Manage Clients</a>
     <a class="btn secondary" href="{{ url_for('change_password') }}">Change Admin Password</a></div>
     """
     return page(body, day=day, rows=rows, summary=list(zip(MEALS, totals)),
-                grand=sum(totals), custom_totals=custom_totals, custom_names=custom_names)
+                grand=sum(totals), custom_totals=custom_totals, custom_names=custom_names, non_veg_total=non_veg_total)
 
 
 @app.route("/clients", methods=["GET", "POST"])
@@ -526,7 +549,16 @@ def manage_client_setup(client_id):
     if request.method == "POST":
         action = request.form.get("action")
         name = request.form.get("name", "").strip()
-        if not name:
+        if action == "nonveg":
+            valid_days = {"0", "1", "2", "3", "4", "5", "6"}
+            selected_days = request.form.getlist("non_veg_days")
+            if any(d not in valid_days for d in selected_days):
+                flash("Invalid weekday selection.", "error")
+            else:
+                client.non_veg_days = ",".join(sorted(set(selected_days), key=int))
+                db.session.commit()
+                flash("Non-Veg weekdays updated for this client.")
+        elif not name:
             flash("Please enter a name.", "error")
         elif action == "subunit":
             exists = SubUnit.query.filter(func.lower(SubUnit.name) == name.lower(),
@@ -549,24 +581,34 @@ def manage_client_setup(client_id):
         return redirect(url_for("manage_client_setup", client_id=client.id))
     body = """
     <div class="card"><h2>Manage {{ client.display_name }}</h2>
+    <h3>Non-Veg Availability (this client only)</h3>
+    <form method="post"><input type="hidden" name="action" value="nonveg">
+    <p class="muted">Select the weekdays when this client is allowed to order Non-Veg.</p>
+    <div class="grid">{% for day_name,day_num in weekdays %}<label style="font-weight:normal"><input type="checkbox" name="non_veg_days" value="{{ day_num }}" style="width:auto" {% if day_num in selected_nonveg_days %}checked{% endif %}> {{ day_name }}</label>{% endfor %}</div>
+    <br><button>Save Non-Veg Days</button></form><hr>
     <h3>Add Sub-unit</h3><form method="post" class="actions"><input type="hidden" name="action" value="subunit">
     <div style="flex:1;min-width:200px"><input name="name" placeholder="Sub-unit name" required></div><button>Add Sub-unit</button></form>
     <h3>Existing Sub-units</h3><div class="table-wrap"><table><tr><th>Name</th><th>Status</th><th>Action</th></tr>
     {% for s in subunits %}<tr><td>{{ s.name }}</td><td>{{ 'Active' if s.active else 'Inactive' }}</td><td>
     <div class="actions"><a class="btn secondary" href="{{ url_for('edit_subunit', subunit_id=s.id) }}">Edit</a>
-    <form method="post" action="{{ url_for('toggle_subunit', subunit_id=s.id) }}"><button class="secondary">{{ 'Deactivate' if s.active else 'Activate' }}</button></form></div></td></tr>
+    <form method="post" action="{{ url_for('toggle_subunit', subunit_id=s.id) }}"><button class="secondary">{{ 'Deactivate' if s.active else 'Activate' }}</button></form>
+    <form method="post" action="{{ url_for('delete_subunit', subunit_id=s.id) }}" onsubmit="return confirm('Delete this sub-unit permanently? This is allowed only if it has no order history.');"><button class="danger" style="background:#b42318" type="submit">Delete</button></form></div></td></tr>
     {% else %}<tr><td colspan="3">No sub-units added.</td></tr>{% endfor %}</table></div>
     <hr><h3>Add Custom Item for this Client</h3><form method="post" class="actions"><input type="hidden" name="action" value="item">
     <div style="flex:1;min-width:200px"><input name="name" placeholder="Custom item name (e.g. Milk)" required></div><button>Add Custom Item</button></form>
     <h3>Existing Custom Items</h3><div class="table-wrap"><table><tr><th>Item</th><th>Status</th><th>Action</th></tr>
     {% for i in items %}<tr><td>{{ i.name }}</td><td>{{ 'Active' if i.active else 'Inactive' }}</td><td>
-    <form method="post" action="{{ url_for('toggle_item', item_id=i.id) }}"><button class="secondary">{{ 'Deactivate' if i.active else 'Activate' }}</button></form></td></tr>
+    <div class="actions"><a class="btn secondary" href="{{ url_for('edit_custom_item', item_id=i.id) }}">Edit</a>
+    <form method="post" action="{{ url_for('toggle_item', item_id=i.id) }}"><button class="secondary">{{ 'Deactivate' if i.active else 'Activate' }}</button></form>
+    <form method="post" action="{{ url_for('delete_custom_item', item_id=i.id) }}" onsubmit="return confirm('Delete this custom item permanently? This is allowed only if it has no order history.');"><button class="danger" style="background:#b42318" type="submit">Delete</button></form></div></td></tr>
     {% else %}<tr><td colspan="3">No custom items added.</td></tr>{% endfor %}</table></div>
     <br><a class="btn secondary" href="{{ url_for('clients') }}">Back to Clients</a></div>
     """
     return page(body, client=client,
                 subunits=SubUnit.query.filter_by(client_id=client.id).order_by(SubUnit.name).all(),
-                items=CustomItem.query.filter_by(client_id=client.id).order_by(CustomItem.name).all())
+                items=CustomItem.query.filter_by(client_id=client.id).order_by(CustomItem.name).all(),
+                weekdays=[("Monday",0),("Tuesday",1),("Wednesday",2),("Thursday",3),("Friday",4),("Saturday",5),("Sunday",6)],
+                selected_nonveg_days=[int(x) for x in (client.non_veg_days or "").split(",") if x.strip().isdigit()])
 
 
 @app.route("/sub-units/<int:subunit_id>/edit", methods=["GET", "POST"])
@@ -617,6 +659,77 @@ def toggle_subunit(subunit_id):
     return redirect(url_for("clients"))
 
 
+@app.post("/sub-units/<int:subunit_id>/delete")
+@admin_required
+def delete_subunit(subunit_id):
+    sub = db.session.get(SubUnit, subunit_id)
+    if not sub:
+        return redirect(url_for("clients"))
+    client_id = sub.client_id
+    has_orders = DailyOrder.query.filter_by(sub_unit_id=sub.id).first()
+    if has_orders:
+        flash("This sub-unit has order history and cannot be deleted. Deactivate it instead.", "error")
+    else:
+        db.session.delete(sub)
+        db.session.commit()
+        flash("Sub-unit deleted successfully.")
+    return redirect(url_for("manage_client_setup", client_id=client_id))
+
+
+@app.route("/custom-items/<int:item_id>/edit", methods=["GET", "POST"])
+@admin_required
+def edit_custom_item(item_id):
+    item = db.session.get(CustomItem, item_id)
+    if not item:
+        return "Custom item not found", 404
+    if request.method == "POST":
+        name = request.form.get("name", "").strip()
+        if not name:
+            flash("Please enter a custom item name.", "error")
+        elif len(name) > 120:
+            flash("Custom item name must be 120 characters or fewer.", "error")
+        else:
+            duplicate = CustomItem.query.filter(
+                CustomItem.client_id == item.client_id,
+                func.lower(CustomItem.name) == name.lower(),
+                CustomItem.id != item.id
+            ).first()
+            if duplicate:
+                flash("This custom item name already exists for this client.", "error")
+            else:
+                item.name = name
+                db.session.commit()
+                flash("Custom item name updated successfully.")
+                return redirect(url_for("manage_client_setup", client_id=item.client_id))
+    body = """
+    <div class="card"><h2>Edit Custom Item</h2>
+    <form method="post"><label>Custom item name</label>
+    <input name="name" value="{{ item.name }}" maxlength="120" required>
+    <br><br><button type="submit">Save Changes</button>
+    <a class="btn secondary" href="{{ url_for('manage_client_setup', client_id=item.client_id) }}">Cancel</a>
+    </form></div>
+    """
+    return page(body, item=item)
+
+
+@app.post("/custom-items/<int:item_id>/delete")
+@admin_required
+def delete_custom_item(item_id):
+    item = db.session.get(CustomItem, item_id)
+    if not item:
+        return redirect(url_for("clients"))
+    client_id = item.client_id
+    has_order_quantities = CustomOrderQuantity.query.filter_by(item_id=item.id).first()
+    has_additions = CustomQuantityAddition.query.filter_by(item_id=item.id).first()
+    if has_order_quantities or has_additions:
+        flash("This custom item has order history and cannot be deleted. Deactivate it instead.", "error")
+    else:
+        db.session.delete(item)
+        db.session.commit()
+        flash("Custom item deleted successfully.")
+    return redirect(url_for("manage_client_setup", client_id=client_id))
+
+
 @app.post("/custom-items/<int:item_id>/toggle")
 @admin_required
 def toggle_item(item_id):
@@ -650,6 +763,7 @@ def admin_edit(order_id):
         try:
             for field in MEAL_FIELDS:
                 setattr(order, field, safe_qty(field))
+            order.non_veg_qty = safe_qty("non_veg_qty")
         except ValueError as e:
             flash(str(e), "error")
             return redirect(request.url)
@@ -667,7 +781,7 @@ def admin_edit(order_id):
     body = """
     <div class="card"><h2>Admin Edit Order</h2><p>{{ order.client.display_name }} |
     {{ order.order_date }} | {{ order.sub_unit.name if order.sub_unit else '-' }}</p>
-    <form method="post"><div class="grid">{% for meal,field in fields %}<div><label>{{ meal }}</label>
+    <form method="post"><div class="grid"><div><label>Non-Veg</label><input type="number" min="0" name="non_veg_qty" value="{{ order.non_veg_qty }}"></div>{% for meal,field in fields %}<div><label>{{ meal }}</label>
     <input type="number" min="0" name="{{ field }}" value="{{ values[loop.index0] }}" required></div>{% endfor %}</div>
     {% for row in custom_rows %}<label>{{ row.item.name }}</label><input type="number" min="0" name="custom_{{ row.item_id }}" value="{{ row.quantity }}" required>{% endfor %}
     <label>Remarks</label><textarea name="remarks">{{ order.remarks or '' }}</textarea><br><br><button>Save Changes</button></form>
@@ -721,6 +835,79 @@ def change_password():
     return page(body)
 
 
+@app.route("/client-report")
+@login_required
+def client_report():
+    u = current_user()
+    client_id = request.args.get("client_id", type=int)
+    start_raw = request.args.get("start", date.today().replace(day=1).isoformat())
+    end_raw = request.args.get("end", date.today().isoformat())
+    try:
+        start_date, end_date = date.fromisoformat(start_raw), date.fromisoformat(end_raw)
+    except ValueError:
+        start_date, end_date = date.today().replace(day=1), date.today()
+    if end_date < start_date:
+        flash("End date must be on or after start date.", "error")
+        return redirect(url_for("client_report"))
+    if u.role == "admin":
+        clients_list = User.query.filter_by(role="client").order_by(User.display_name).all()
+        selected_client = db.session.get(User, client_id) if client_id else None
+        query = DailyOrder.query.filter(DailyOrder.order_date >= start_date, DailyOrder.order_date <= end_date)
+        if selected_client:
+            query = query.filter_by(client_id=selected_client.id)
+    else:
+        selected_client = u
+        clients_list = []
+        query = DailyOrder.query.filter_by(client_id=u.id).filter(DailyOrder.order_date >= start_date, DailyOrder.order_date <= end_date)
+    orders = query.order_by(DailyOrder.order_date, DailyOrder.client_id, DailyOrder.sub_unit_id).all()
+    meal_sum = [0,0,0,0]
+    nonveg_sum = 0
+    item_sums = {}
+    for order in orders:
+        q = meal_totals(order)
+        meal_sum = [meal_sum[i] + q[i] for i in range(4)]
+        nonveg_sum += order.non_veg_qty
+        for item_id, qty in order_custom_totals(order).items():
+            item = db.session.get(CustomItem, item_id)
+            name = item.name if item else "Custom item"
+            item_sums[name] = item_sums.get(name, 0) + qty
+    if request.args.get("download") == "1":
+        wb = Workbook(); ws = wb.active; ws.title = "Client Report"
+        ws.append(["Harsh Food Express - Individual Client Report"])
+        ws.append(["Client", selected_client.display_name if selected_client else "All clients"])
+        ws.append(["Period", start_date.isoformat(), "to", end_date.isoformat()])
+        item_names = sorted({(db.session.get(CustomItem, iid).name if db.session.get(CustomItem, iid) else "Custom item") for o in orders for iid in order_custom_totals(o)})
+        ws.append(["Date", "Company", "Sub-unit", "Breakfast", "Lunch", "Dinner", "Supper", "Non-Veg", *item_names, "Remarks"])
+        for o in orders:
+            q=meal_totals(o); cq=order_custom_totals(o); values={}
+            for iid,qty in cq.items():
+                it=db.session.get(CustomItem,iid); values[it.name if it else "Custom item"]=qty
+            ws.append([o.order_date.isoformat(),o.client.display_name,o.sub_unit.name if o.sub_unit else "-",*q,o.non_veg_qty,*[values.get(n,0) for n in item_names],o.remarks or ""])
+        ws.append(["TOTAL", "", "", *meal_sum, nonveg_sum, *[item_sums.get(n,0) for n in item_names], ""])
+        for cell in ws[4]: cell.font=Font(bold=True,color="FFFFFF"); cell.fill=PatternFill("solid",fgColor="17324D")
+        output=BytesIO(); wb.save(output); output.seek(0)
+        filename=f"client_report_{selected_client.id if selected_client else 'all'}_{start_date}_{end_date}.xlsx"
+        return send_file(output,as_attachment=True,download_name=filename,mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    body="""<div class="card"><h2>Individual Client Report</h2><form method="get" class="grid">
+    {% if user.role == 'admin' %}<div><label>Client</label><select name="client_id"><option value="">All Clients</option>{% for c in clients_list %}<option value="{{ c.id }}" {% if selected_client and selected_client.id==c.id %}selected{% endif %}>{{ c.display_name }}</option>{% endfor %}</select></div>{% endif %}
+    <div><label>From date</label><input type="date" name="start" value="{{ start }}" required></div><div><label>To date</label><input type="date" name="end" value="{{ end }}" required></div><div style="align-self:end"><button>View Report</button></div></form>
+    <p><a class="btn secondary" href="{{ url_for('client_report', client_id=selected_client.id if selected_client else '', start=start, end=end, download=1) }}">Download Excel</a></p>
+    <h3>{{ selected_client.display_name if selected_client else 'All Clients' }} | {{ start }} to {{ end }}</h3>
+    <div class="grid">{% for name,val in summary %}<div class="card"><div class="muted">{{ name }}</div><div class="stat">{{ val }}</div></div>{% endfor %}</div>
+    <p><b>Non-Veg Total: {{ nonveg_sum }}</b></p><h3>Custom Item Totals (by configured item name)</h3>
+    {% for name,val in item_sums.items() %}<p>{{ name }}: <b>{{ val }}</b></p>{% else %}<p class="muted">No custom item quantities in this period.</p>{% endfor %}
+    <div class="table-wrap"><table><tr><th>Date</th><th>Company</th><th>Sub-unit</th><th>Breakfast</th><th>Lunch</th><th>Dinner</th><th>Supper</th><th>Non-Veg</th><th>Custom Items</th></tr>
+    {% for o in orders %}<tr><td>{{ o.order_date }}</td><td>{{ o.client.display_name }}</td><td>{{ o.sub_unit.name if o.sub_unit else '-' }}</td>{% for q in meal_totals_map[o.id] %}<td>{{ q }}</td>{% endfor %}<td>{{ o.non_veg_qty }}</td><td>{% for n,v in custom_map[o.id].items() %}{{ n }}: {{ v }}<br>{% endfor %}</td></tr>{% else %}<tr><td colspan="9">No orders found.</td></tr>{% endfor %}</table></div>
+    <br><a class="btn secondary" href="{{ url_for('dashboard') if user.role=='admin' else url_for('home') }}">Back</a></div>"""
+    meal_map={o.id:meal_totals(o) for o in orders}; custom_map={}
+    for o in orders:
+        vals={}
+        for iid,qty in order_custom_totals(o).items():
+            it=db.session.get(CustomItem,iid); vals[it.name if it else "Custom item"]=qty
+        custom_map[o.id]=vals
+    return page(body,clients_list=clients_list,selected_client=selected_client,start=start_date.isoformat(),end=end_date.isoformat(),orders=orders,summary=list(zip(MEALS,meal_sum)),nonveg_sum=nonveg_sum,item_sums=item_sums,meal_totals_map=meal_map,custom_map=custom_map)
+
+
 @app.route("/export.xlsx")
 @admin_required
 def export_excel():
@@ -735,7 +922,7 @@ def export_excel():
     ws.title = "Daily Summary"
     ws.append(["Harsh Food Express - Consolidated Quantity Summary"])
     ws.append(["Date", selected.isoformat()])
-    ws.append(["Company", "Sub-unit", "Breakfast", "Lunch", "Dinner", "Supper", "Custom Items", "Grand Total", "Remarks"])
+    ws.append(["Company", "Sub-unit", "Breakfast", "Lunch", "Dinner", "Supper", "Non-Veg", "Custom Items", "Grand Total", "Remarks"])
     totals = [0, 0, 0, 0]
     custom_totals = {}
     for order in orders:
@@ -751,9 +938,9 @@ def export_excel():
             custom_totals[item_name] = custom_totals.get(item_name, 0) + qty
             custom_sum += qty
         ws.append([order.client.display_name, order.sub_unit.name if order.sub_unit else "-",
-                   *q, "; ".join(custom_text), sum(q) + custom_sum, order.remarks or ""])
-    ws.append(["TOTAL", "", *totals, "; ".join(f"{k}: {v}" for k, v in custom_totals.items()),
-               sum(totals) + sum(custom_totals.values()), ""])
+                   *q, order.non_veg_qty, "; ".join(custom_text), sum(q) + custom_sum + order.non_veg_qty, order.remarks or ""])
+    ws.append(["TOTAL", "", *totals, sum(o.non_veg_qty for o in orders), "; ".join(f"{k}: {v}" for k, v in custom_totals.items()),
+               sum(totals) + sum(custom_totals.values()) + sum(o.non_veg_qty for o in orders), ""])
     for cell in ws[3]:
         cell.font = Font(bold=True, color="FFFFFF")
         cell.fill = PatternFill("solid", fgColor="17324D")

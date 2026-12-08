@@ -1,8 +1,7 @@
--- Harsh Food Express
--- Updated application uses Flask-SQLAlchemy.
--- New tables (sub_units, custom_items, custom_order_quantity,
--- custom_quantity_addition) are created automatically by app.py.
--- Existing PostgreSQL daily_order table receives the nullable sub_unit_id
--- column automatically, and the old client/date uniqueness constraint is removed
--- so each sub-unit can place its own order for the same date.
--- No manual SQL is required. Back up the Supabase database before deployment.
+-- Harsh Food Express updated application
+-- No manual SQL is required. The Flask application runs additive PostgreSQL
+-- migrations on first startup:
+--   * daily_order.sub_unit_id (if missing)
+--   * user.non_veg_days (if missing; client-specific weekday settings)
+--   * daily_order.non_veg_qty (if missing; ordered Non-Veg quantity)
+-- Existing records are retained. Back up Supabase before deployment.
