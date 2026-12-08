@@ -553,7 +553,8 @@ def manage_client_setup(client_id):
     <div style="flex:1;min-width:200px"><input name="name" placeholder="Sub-unit name" required></div><button>Add Sub-unit</button></form>
     <h3>Existing Sub-units</h3><div class="table-wrap"><table><tr><th>Name</th><th>Status</th><th>Action</th></tr>
     {% for s in subunits %}<tr><td>{{ s.name }}</td><td>{{ 'Active' if s.active else 'Inactive' }}</td><td>
-    <form method="post" action="{{ url_for('toggle_subunit', subunit_id=s.id) }}"><button class="secondary">{{ 'Deactivate' if s.active else 'Activate' }}</button></form></td></tr>
+    <div class="actions"><a class="btn secondary" href="{{ url_for('edit_subunit', subunit_id=s.id) }}">Edit</a>
+    <form method="post" action="{{ url_for('toggle_subunit', subunit_id=s.id) }}"><button class="secondary">{{ 'Deactivate' if s.active else 'Activate' }}</button></form></div></td></tr>
     {% else %}<tr><td colspan="3">No sub-units added.</td></tr>{% endfor %}</table></div>
     <hr><h3>Add Custom Item for this Client</h3><form method="post" class="actions"><input type="hidden" name="action" value="item">
     <div style="flex:1;min-width:200px"><input name="name" placeholder="Custom item name (e.g. Milk)" required></div><button>Add Custom Item</button></form>
@@ -566,6 +567,42 @@ def manage_client_setup(client_id):
     return page(body, client=client,
                 subunits=SubUnit.query.filter_by(client_id=client.id).order_by(SubUnit.name).all(),
                 items=CustomItem.query.filter_by(client_id=client.id).order_by(CustomItem.name).all())
+
+
+@app.route("/sub-units/<int:subunit_id>/edit", methods=["GET", "POST"])
+@admin_required
+def edit_subunit(subunit_id):
+    sub = db.session.get(SubUnit, subunit_id)
+    if not sub:
+        return "Sub-unit not found", 404
+    if request.method == "POST":
+        name = request.form.get("name", "").strip()
+        if not name:
+            flash("Please enter a sub-unit name.", "error")
+        elif len(name) > 120:
+            flash("Sub-unit name must be 120 characters or fewer.", "error")
+        else:
+            duplicate = SubUnit.query.filter(
+                SubUnit.client_id == sub.client_id,
+                func.lower(SubUnit.name) == name.lower(),
+                SubUnit.id != sub.id
+            ).first()
+            if duplicate:
+                flash("This sub-unit name already exists for this client.", "error")
+            else:
+                sub.name = name
+                db.session.commit()
+                flash("Sub-unit name updated successfully.")
+                return redirect(url_for("manage_client_setup", client_id=sub.client_id))
+    body = """
+    <div class="card"><h2>Edit Sub-unit</h2>
+    <form method="post"><label>Sub-unit name</label>
+    <input name="name" value="{{ sub.name }}" maxlength="120" required>
+    <br><br><button type="submit">Save Changes</button>
+    <a class="btn secondary" href="{{ url_for('manage_client_setup', client_id=sub.client_id) }}">Cancel</a>
+    </form></div>
+    """
+    return page(body, sub=sub)
 
 
 @app.post("/sub-units/<int:subunit_id>/toggle")
