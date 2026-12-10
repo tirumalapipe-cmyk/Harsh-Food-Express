@@ -268,7 +268,13 @@ def home():
     {% for item in items %}<div><label>{{ item.name }}</label><input class="qty" type="number" min="0" max="1000000" name="custom_{{ item.id }}" value="0"></div>{% endfor %}
     </div>{% endif %}
     <label>Remarks</label><textarea name="remarks" rows="2"></textarea><br><br>
-    {% if sub_units %}<button>Submit Order</button>{% endif %}</form></div>
+    {% if sub_units %}
+      <button type="submit" style="display:block;width:100%;padding:14px;font-size:16px;margin-top:12px">Submit Order</button>
+    {% else %}
+      <button type="button" disabled style="display:block;width:100%;padding:14px;font-size:16px;margin-top:12px;background:#999;cursor:not-allowed">Submit Order</button>
+      <p class="muted">Ordering is unavailable because no active sub-unit is assigned. Please ask Admin to add or activate a sub-unit under your company.</p>
+    {% endif %}
+    </form></div>
     <script>
     const allowedNonVegDays={{ allowed_days|tojson }};
     const dateInput=document.querySelector('input[name="order_date"]');
